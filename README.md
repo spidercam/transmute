@@ -1,5 +1,7 @@
 # Transmute
 
+Transmute was initially created by [@jordonr](https://github.com/jordonr).
+
 Transmute converts paths between macOS and Windows. Paste or type a path. Transmute detects its format and offers **Copy Windows** for a macOS path or **Copy macOS** for a Windows path. Hover over the button to preview the converted path, or press **⌘⇧C** to copy it.
 
 Drop a file or folder from Finder to convert it immediately. Open **Advanced** to configure server names, mapped drives, volume mappings and clipboard options. If a volume name differs from its Windows share name, save a mapping for that volume.
