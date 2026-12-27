@@ -22,3 +22,7 @@ The script builds a release app for the current Mac and signs it with an availab
 ```sh
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
 ```
+
+## Local verification
+
+Build Transmute and run the Swift tests with `mise run verify`. Use full Xcode on macOS. Set `DEVELOPER_DIR` if Xcode is installed outside `/Applications/Xcode.app`.
