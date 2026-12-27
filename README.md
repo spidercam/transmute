@@ -25,4 +25,4 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
 
 ## Local verification
 
-Build Transmute and run the Swift tests with `mise run verify`. Use full Xcode on macOS. Set `DEVELOPER_DIR` if Xcode is installed outside `/Applications/Xcode.app`.
+Build Transmute and run the Swift tests locally with `mise run verify` (no macOS GitHub Actions runner is used). Use full Xcode on macOS. Set `DEVELOPER_DIR` if Xcode is installed outside `/Applications/Xcode.app`. To enable the pre-push hook on a fresh clone, link `.git/hooks/pre-push` to `../../.githooks/pre-push`.

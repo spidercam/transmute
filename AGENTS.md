@@ -11,12 +11,7 @@ swift build
 swift test
 ```
 
-## CI & Supply Chain
+## Verification
 
-- GitHub Actions runs `swift build` and `swift test` on `macos-latest` for pushes to `master` and pull requests.
-- Keep GitHub Actions pinned to full commit SHAs with `persist-credentials: false`.
-- Dependabot updates GitHub Actions weekly with a 3-day cooldown.
-
-## Local verification
-
-Run `mise run verify` before pushing. See the README for prerequisites.
+- macOS builds and tests run locally (no macOS GitHub Actions runner).
+- Run `mise run verify` before pushing; `.githooks/pre-push` enforces this automatically when linked to `.git/hooks/pre-push`. See the README for prerequisites.
