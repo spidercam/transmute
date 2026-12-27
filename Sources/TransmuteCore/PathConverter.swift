@@ -353,28 +353,19 @@ public enum PathConverter {
         var working = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         working = stripSurroundingQuotes(working)
 
-        // Handle file:// URLs
-        if working.lowercased().hasPrefix("file://") {
-            if let url = URL(string: working), url.isFileURL {
-                return (url.path, nil)
+        // Parse authority and path before decoding so escaped separators in
+        // user information cannot change which server or share we use.
+        if let url = URLComponents(string: working),
+           let scheme = url.scheme?.lowercased(),
+           working.lowercased().hasPrefix(scheme + "://") {
+            let host = url.host ?? ""
+            if scheme == "file" && (host.isEmpty || host.lowercased() == "localhost") {
+                return (collapseSlashes(url.path), nil)
             }
-            let stripped = String(working.dropFirst("file://".count))
-            let decoded = stripped.removingPercentEncoding ?? stripped
-            return (collapseSlashes(decoded), nil)
-        }
-
-        // Handle smb://, cifs://, afp:// URLs
-        for scheme in ["smb://", "cifs://", "afp://"] {
-            if let schemeRange = working.range(of: scheme, options: [.caseInsensitive, .anchored]) {
-                let withoutScheme = String(working[schemeRange.upperBound...])
-                let decoded = withoutScheme.removingPercentEncoding ?? withoutScheme
-                let parts = decoded.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-                if parts.count >= 2 {
-                    let host = MountDetector.stripUserAndPort(from: parts[0])
-                    let shareAndRest = Array(parts.dropFirst())
-                    let volumesPath = "/Volumes/" + shareAndRest.joined(separator: "/")
-                    return (volumesPath, host.isEmpty ? nil : host)
-                }
+            if ["smb", "cifs", "afp", "file"].contains(scheme), !host.isEmpty,
+               url.path.contains(where: { $0 != "/" }) {
+                let path = url.path.drop(while: { $0 == "/" })
+                return (collapseSlashes("/Volumes/" + path), host)
             }
         }
 

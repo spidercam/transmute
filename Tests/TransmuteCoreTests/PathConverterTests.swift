@@ -3,6 +3,19 @@ import Testing
 
 @Suite("PathConverter")
 struct PathConverterTests {
+    @Test("Network URLs keep authority, path and query separate")
+    func networkURLComponents() {
+        for input in [
+            "smb://dept%2Falex@office/Team/Report%20Q1.pdf?x=1#page",
+            "cifs://user@office:445/Team/Report%20Q1.pdf",
+            "afp://office/Team/Report%20Q1.pdf",
+            "file://office/Team/Report%20Q1.pdf",
+        ] {
+            #expect(PathConverter.convert(input, settings: ConversionSettings()).output
+                == #"\\office\Team\Report Q1.pdf"#)
+        }
+    }
+
     let samplePath = "/Volumes/Shared/Design/Logos/Brand Logos - PRINT"
 
     @Test("Default UNC without server host")
