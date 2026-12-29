@@ -80,3 +80,56 @@ public enum LegacyDefaultsMigrator {
         }
     }
 }
+
+public enum ServiceInputConverter {
+    public struct Outcome: Equatable, Sendable {
+        public let trimmedInput: String
+        public let conversion: ConversionResult
+        public let updatedHistory: [HistoryItem]
+
+        public init(trimmedInput: String, conversion: ConversionResult, updatedHistory: [HistoryItem]) {
+            self.trimmedInput = trimmedInput
+            self.conversion = conversion
+            self.updatedHistory = updatedHistory
+        }
+    }
+
+    public static func extractInput(fileURLs: [URL]?, string: String?) -> String? {
+        if let fileURLs, !fileURLs.isEmpty {
+            return fileURLs.map(\.path).joined(separator: "\n")
+        }
+        if let string, !string.isEmpty {
+            return string
+        }
+        return nil
+    }
+
+    public static func convert(
+        _ raw: String,
+        settings: ConversionSettings,
+        mountedVolumes: [MountedNetworkVolume] = [],
+        history: [HistoryItem] = [],
+        maxHistoryCount: Int = HistoryList.defaultMaxCount,
+        historyItemID: UUID = UUID(),
+        timestamp: Date = Date()
+    ) -> Outcome? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let converted = PathConverter.convert(trimmed, settings: settings, mountedVolumes: mountedVolumes)
+        guard !converted.output.isEmpty else { return nil }
+        let updatedHistory = HistoryList.record(
+            input: converted.input,
+            output: converted.output,
+            direction: converted.direction,
+            in: history,
+            maxCount: maxHistoryCount,
+            id: historyItemID,
+            timestamp: timestamp
+        )
+        return Outcome(
+            trimmedInput: trimmed,
+            conversion: converted,
+            updatedHistory: updatedHistory
+        )
+    }
+}

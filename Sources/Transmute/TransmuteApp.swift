@@ -10,17 +10,14 @@ final class TransmuteServiceProvider: NSObject {
         userData: String,
         error: AutoreleasingUnsafeMutablePointer<NSString?>
     ) {
-        let input: String?
-        if let urls = pboard.readObjects(
+        let urls = pboard.readObjects(
             forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]
-        ) as? [URL], !urls.isEmpty {
-            input = urls.map(\.path).joined(separator: "\n")
-        } else if let str = pboard.string(forType: .string), !str.isEmpty {
-            input = str
-        } else {
-            input = nil
-        }
+        ) as? [URL]
+        let input = ServiceInputConverter.extractInput(
+            fileURLs: urls,
+            string: pboard.string(forType: .string)
+        )
 
         guard let input else {
             error.pointee = "No file or path text found to convert." as NSString

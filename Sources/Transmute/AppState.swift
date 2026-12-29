@@ -196,15 +196,23 @@ final class AppState: ObservableObject {
     }
 
     func convertServiceInput(_ raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        let converted = PathConverter.convert(trimmed, settings: settings, mountedVolumes: mountedVolumes)
-        guard !converted.output.isEmpty else { return nil }
-        inputPath = trimmed
-        copyToPasteboard(converted.output)
-        addToHistory(input: converted.input, output: converted.output, direction: converted.direction)
+        guard let outcome = ServiceInputConverter.convert(
+            raw,
+            settings: settings,
+            mountedVolumes: mountedVolumes,
+            history: history,
+            maxHistoryCount: maxHistoryCount
+        ) else {
+            return nil
+        }
+        inputPath = outcome.trimmedInput
+        copyToPasteboard(outcome.conversion.output)
+        if outcome.updatedHistory != history {
+            history = outcome.updatedHistory
+            saveHistory()
+        }
         showToast("Converted & copied!")
-        return converted.output
+        return outcome.conversion.output
     }
 
     func revealInFinderOrMount() {

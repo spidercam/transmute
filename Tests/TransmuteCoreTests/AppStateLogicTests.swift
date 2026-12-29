@@ -209,4 +209,62 @@ struct AppStateLogicTests {
 
         #expect(destination.data(forKey: settingsKey) == nil)
     }
+
+    @Test("ServiceInputConverter.extractInput prefers file URLs over plain text and handles empty inputs")
+    func serviceExtractInput() {
+        let urls = [
+            URL(fileURLWithPath: "/Volumes/Shared/Logo.ai"),
+            URL(fileURLWithPath: "/Volumes/Shared/Brand Guide.pdf"),
+        ]
+
+        #expect(
+            ServiceInputConverter.extractInput(fileURLs: urls, string: "ignored")
+                == "/Volumes/Shared/Logo.ai\n/Volumes/Shared/Brand Guide.pdf"
+        )
+        #expect(
+            ServiceInputConverter.extractInput(fileURLs: [], string: #"\\nas\Shared\Logo.ai"#)
+                == #"\\nas\Shared\Logo.ai"#
+        )
+        #expect(ServiceInputConverter.extractInput(fileURLs: nil, string: "") == nil)
+        #expect(ServiceInputConverter.extractInput(fileURLs: nil, string: nil) == nil)
+    }
+
+    @Test("ServiceInputConverter.convert trims input, converts path, and updates history")
+    func serviceConvertValidInput() {
+        let settings = ConversionSettings(
+            mappings: [
+                VolumeMapping(volumeName: "Shared", style: .unc, uncPrefix: #"\\nas\Shared"#)
+            ]
+        )
+        let existing = [
+            HistoryItem(input: "/Volumes/Other/File.txt", output: #"\\nas\Other\File.txt"#, direction: .macToWindows)
+        ]
+        let itemID = UUID()
+        let timestamp = Date(timeIntervalSince1970: 1_700_000_000)
+
+        let outcome = ServiceInputConverter.convert(
+            "  /Volumes/Shared/Design/Logo.ai \n",
+            settings: settings,
+            history: existing,
+            historyItemID: itemID,
+            timestamp: timestamp
+        )
+
+        #expect(outcome != nil)
+        #expect(outcome?.trimmedInput == "/Volumes/Shared/Design/Logo.ai")
+        #expect(outcome?.conversion.output == #"\\nas\Shared\Design\Logo.ai"#)
+        #expect(outcome?.conversion.direction == .macToWindows)
+        #expect(outcome?.updatedHistory.count == 2)
+        #expect(outcome?.updatedHistory[0].id == itemID)
+        #expect(outcome?.updatedHistory[0].input == "/Volumes/Shared/Design/Logo.ai")
+        #expect(outcome?.updatedHistory[0].output == #"\\nas\Shared\Design\Logo.ai"#)
+        #expect(outcome?.updatedHistory[1] == existing[0])
+    }
+
+    @Test("ServiceInputConverter.convert returns nil for blank input")
+    func serviceConvertBlankInput() {
+        let settings = ConversionSettings()
+        #expect(ServiceInputConverter.convert("   \n\t  ", settings: settings) == nil)
+        #expect(ServiceInputConverter.convert("", settings: settings) == nil)
+    }
 }
