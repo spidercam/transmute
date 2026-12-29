@@ -189,10 +189,10 @@ public enum PathConverter {
             let withoutLeading = String(normalizedClean.dropFirst(2))
             let parts = withoutLeading.split(separator: "\\", omittingEmptySubsequences: true).map(String.init)
 
-            // Check custom UNC prefix mappings first (longest match wins)
+            // Check custom UNC prefix mappings first (longest normalized prefix wins)
             let sortedMappings = settings.mappings
-                .filter { $0.style == .unc && !$0.uncPrefix.trimmingCharacters(in: .whitespaces).isEmpty }
-                .sorted { $0.uncPrefix.count > $1.uncPrefix.count }
+                .filter { $0.style == .unc && !normalizeUNCPrefix($0.uncPrefix).isEmpty }
+                .sorted { normalizeUNCPrefix($0.uncPrefix).count > normalizeUNCPrefix($1.uncPrefix).count }
 
             for mapping in sortedMappings {
                 let prefix = normalizeUNCPrefix(mapping.uncPrefix)
@@ -226,46 +226,75 @@ public enum PathConverter {
                 let first = parts[0]
                 let second = parts[1]
 
-                // Match against currently mounted network volumes (handles share/mount name differences)
-                if settings.useMountedVolumeAutoDetect,
-                   let mounted = mountedVolumes.first(where: { vol in
-                       let effectiveShare = vol.shareName.isEmpty ? vol.volumeName : vol.shareName
-                       return vol.serverHost.caseInsensitiveCompare(first) == .orderedSame &&
-                           effectiveShare.caseInsensitiveCompare(second) == .orderedSame
-                   }) {
-                    let rest = Array(parts.dropFirst(2))
-                    let output = (["", "Volumes", mounted.volumeName] + rest).joined(separator: "/")
-                    return ConversionResult(
-                        input: rawInput,
-                        output: output,
-                        direction: .windowsToMac,
-                        detectedVolume: mounted.volumeName,
-                        ruleDescription: "Auto-detected mount (\(mounted.serverHost)) → /Volumes/\(mounted.volumeName)",
-                        smbURL: makeSMBURL(host: first, share: second)
-                    )
+                // Match against currently mounted network volumes (handles share/mount name differences
+                // and multi-segment subfolder shares, with longest prefix match winning)
+                if settings.useMountedVolumeAutoDetect {
+                    let sortedMounts = mountedVolumes
+                        .sorted { normalizeUNCPrefix($0.uncPrefix).count > normalizeUNCPrefix($1.uncPrefix).count }
+
+                    for mounted in sortedMounts {
+                        let prefix = normalizeUNCPrefix(mounted.uncPrefix)
+                        guard !prefix.isEmpty else { continue }
+                        let effectiveShare = (mounted.shareName.isEmpty ? mounted.volumeName : mounted.shareName)
+                            .replacingOccurrences(of: "\\", with: "/")
+                            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                        let smbURL = makeSMBURL(host: mounted.serverHost, share: effectiveShare)
+
+                        if normalizedClean.caseInsensitiveCompare(prefix) == .orderedSame {
+                            return ConversionResult(
+                                input: rawInput,
+                                output: "/Volumes/\(mounted.volumeName)",
+                                direction: .windowsToMac,
+                                detectedVolume: mounted.volumeName,
+                                ruleDescription: "Auto-detected mount (\(mounted.serverHost)) → /Volumes/\(mounted.volumeName)",
+                                smbURL: smbURL
+                            )
+                        }
+                        let prefixWithSlash = prefix + "\\"
+                        if let range = normalizedClean.range(of: prefixWithSlash, options: [.caseInsensitive, .anchored]) {
+                            let rest = String(normalizedClean[range.upperBound...])
+                            let posixRest = rest.replacingOccurrences(of: "\\", with: "/")
+                                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                            let output = posixRest.isEmpty
+                                ? "/Volumes/\(mounted.volumeName)"
+                                : "/Volumes/\(mounted.volumeName)/\(posixRest)"
+                            return ConversionResult(
+                                input: rawInput,
+                                output: output,
+                                direction: .windowsToMac,
+                                detectedVolume: mounted.volumeName,
+                                ruleDescription: "Auto-detected mount (\(mounted.serverHost)) → /Volumes/\(mounted.volumeName)",
+                                smbURL: smbURL
+                            )
+                        }
+                    }
                 }
 
                 // Handle hostless UNC paths (e.g. \\Shared\Design\...) round-tripped when no server host was set
-                let defaultHost = settings.defaultServerHost
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .trimmingCharacters(in: CharacterSet(charactersIn: "\\/"))
-                let matchesKnownHost =
-                    (!defaultHost.isEmpty && first.caseInsensitiveCompare(defaultHost) == .orderedSame) ||
-                    mountedVolumes.contains(where: { $0.serverHost.caseInsensitiveCompare(first) == .orderedSame })
+                if settings.useMountedVolumeAutoDetect {
+                    let defaultHost = settings.defaultServerHost
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "\\/"))
+                    let matchesKnownHost =
+                        (!defaultHost.isEmpty && first.caseInsensitiveCompare(defaultHost) == .orderedSame) ||
+                        mountedVolumes.contains(where: { $0.serverHost.caseInsensitiveCompare(first) == .orderedSame })
 
-                if !matchesKnownHost,
-                   let mountedByVolume = mountedVolumes.first(where: { $0.volumeName.caseInsensitiveCompare(first) == .orderedSame }) {
-                    let rest = Array(parts.dropFirst(1))
-                    let output = (["", "Volumes", mountedByVolume.volumeName] + rest).joined(separator: "/")
-                    let share = mountedByVolume.shareName.isEmpty ? mountedByVolume.volumeName : mountedByVolume.shareName
-                    return ConversionResult(
-                        input: rawInput,
-                        output: output,
-                        direction: .windowsToMac,
-                        detectedVolume: mountedByVolume.volumeName,
-                        ruleDescription: "Hostless UNC → /Volumes/\(mountedByVolume.volumeName)",
-                        smbURL: makeSMBURL(host: mountedByVolume.serverHost, share: share)
-                    )
+                    if !matchesKnownHost,
+                       let mountedByVolume = mountedVolumes.first(where: { $0.volumeName.caseInsensitiveCompare(first) == .orderedSame }) {
+                        let rest = Array(parts.dropFirst(1))
+                        let output = (["", "Volumes", mountedByVolume.volumeName] + rest).joined(separator: "/")
+                        let share = (mountedByVolume.shareName.isEmpty ? mountedByVolume.volumeName : mountedByVolume.shareName)
+                            .replacingOccurrences(of: "\\", with: "/")
+                            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                        return ConversionResult(
+                            input: rawInput,
+                            output: output,
+                            direction: .windowsToMac,
+                            detectedVolume: mountedByVolume.volumeName,
+                            ruleDescription: "Hostless UNC → /Volumes/\(mountedByVolume.volumeName)",
+                            smbURL: makeSMBURL(host: mountedByVolume.serverHost, share: share)
+                        )
+                    }
                 }
 
                 // Standard Windows UNC: \\server\share\path
@@ -355,7 +384,9 @@ public enum PathConverter {
 
         // Parse authority and path before decoding so escaped separators in
         // user information cannot change which server or share we use.
-        if let url = URLComponents(string: working),
+        let urlComponents = URLComponents(string: working)
+            ?? URLComponents(string: working.replacingOccurrences(of: " ", with: "%20"))
+        if let url = urlComponents,
            let scheme = url.scheme?.lowercased(),
            working.lowercased().hasPrefix(scheme + "://") {
             let host = url.host ?? ""

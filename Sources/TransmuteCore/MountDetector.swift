@@ -7,13 +7,21 @@ public enum MountDetector {
     /// Inspects currently mounted SMB/CIFS/AFP/NFS network volumes under `/Volumes/`.
     public static func detectMountedNetworkVolumes() -> [MountedNetworkVolume] {
         #if os(macOS)
-        var count = getfsstat(nil, 0, MNT_NOWAIT)
-        guard count > 0 else { return [] }
+        var stats: [Darwin.statfs] = []
+        var count: Int32 = 0
+        for _ in 0..<3 {
+            let estimated = getfsstat(nil, 0, MNT_NOWAIT)
+            guard estimated > 0 else { return [] }
 
-        var stats = Array<Darwin.statfs>(repeating: Darwin.statfs(), count: Int(count))
-        let bufferSize = Int32(MemoryLayout<Darwin.statfs>.stride * stats.count)
-        count = getfsstat(&stats, bufferSize, MNT_NOWAIT)
-        guard count > 0 else { return [] }
+            let capacity = max(Int(estimated) + 16, stats.count * 2)
+            stats = Array<Darwin.statfs>(repeating: Darwin.statfs(), count: capacity)
+            let bufferSize = Int32(MemoryLayout<Darwin.statfs>.stride * stats.count)
+            count = getfsstat(&stats, bufferSize, MNT_NOWAIT)
+            guard count > 0 else { return [] }
+            if Int(count) < capacity {
+                break
+            }
+        }
 
         var results: [MountedNetworkVolume] = []
         let networkTypes: Set<String> = ["smbfs", "afpfs", "nfs", "cifs", "webdav"]

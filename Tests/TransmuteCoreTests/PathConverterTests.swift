@@ -318,4 +318,109 @@ struct PathConverterTests {
         #expect(result.output.isEmpty)
         #expect(result.warnings.isEmpty)
     }
+
+    @Test("Hostless UNC respects disabled mounted volume auto-detect")
+    func hostlessUNCRespectsAutoDetectDisabled() {
+        let mounted = [
+            MountedNetworkVolume(
+                volumeName: "Shared",
+                mountPoint: "/Volumes/Shared",
+                serverHost: "nas.local",
+                shareName: "Shared",
+                fileSystemType: "smbfs"
+            )
+        ]
+        let settings = ConversionSettings(defaultServerHost: "", useMountedVolumeAutoDetect: false)
+        let result = PathConverter.convert(
+            #"\\Shared\Design\Logos"#,
+            settings: settings,
+            mountedVolumes: mounted
+        )
+
+        #expect(result.output == "/Volumes/Design/Logos")
+        #expect(result.detectedVolume == "Design")
+        #expect(result.smbURL?.absoluteString == "smb://Shared/Design")
+    }
+
+    @Test("Custom UNC reverse mapping sorts by normalized prefix length")
+    func customUNCReverseMappingSortsByNormalizedPrefixLength() {
+        let paddedGeneralMapping = VolumeMapping(
+            volumeName: "ShareRoot",
+            style: .unc,
+            uncPrefix: "   \\\\nas\\shared\\\\\\   "
+        )
+        let nestedMapping = VolumeMapping(
+            volumeName: "Design",
+            style: .unc,
+            uncPrefix: #"\\nas\shared\Design"#
+        )
+        let settings = ConversionSettings(mappings: [paddedGeneralMapping, nestedMapping])
+
+        let result = PathConverter.convert(#"\\nas\shared\Design\Logos\File.ai"#, settings: settings)
+        #expect(result.direction == .windowsToMac)
+        #expect(result.detectedVolume == "Design")
+        #expect(result.output == "/Volumes/Design/Logos/File.ai")
+    }
+
+    @Test("SMB and file URLs with unencoded spaces")
+    func smbAndFileURLsWithUnencodedSpaces() {
+        let settings = ConversionSettings(defaultStyle: .unc, defaultServerHost: "")
+
+        let smb = "smb://alice@fileserver.local/Shared/Design/Brand Logos - PRINT"
+        let smbResult = PathConverter.convert(smb, settings: settings)
+        #expect(smbResult.output == #"\\fileserver.local\Shared\Design\Brand Logos - PRINT"#)
+        #expect(smbResult.detectedVolume == "Shared")
+
+        let fileURL = "file:///Volumes/Shared/Design/Brand Logos - PRINT"
+        let fileResult = PathConverter.convert(fileURL, settings: settings)
+        #expect(fileResult.output == #"\\Shared\Design\Brand Logos - PRINT"#)
+        #expect(fileResult.detectedVolume == "Shared")
+    }
+
+    @Test("Mounted subfolder SMB share normalizes UNC prefix and reverse-matches")
+    func mountedSubfolderSMBShare() {
+        let rootMount = MountedNetworkVolume(
+            volumeName: "Shared",
+            mountPoint: "/Volumes/Shared",
+            serverHost: "nas",
+            shareName: "Shared",
+            fileSystemType: "smbfs"
+        )
+        let subfolderMount = MountedNetworkVolume(
+            volumeName: "Subfolder",
+            mountPoint: "/Volumes/Subfolder",
+            serverHost: "nas",
+            shareName: "Shared/Subfolder",
+            fileSystemType: "smbfs"
+        )
+
+        #expect(subfolderMount.uncPrefix == #"\\nas\Shared\Subfolder"#)
+
+        let settings = ConversionSettings(defaultStyle: .unc, defaultServerHost: "", useMountedVolumeAutoDetect: true)
+
+        let forward = PathConverter.convert(
+            "/Volumes/Subfolder/file.txt",
+            settings: settings,
+            mountedVolumes: [rootMount, subfolderMount]
+        )
+        #expect(forward.output == #"\\nas\Shared\Subfolder\file.txt"#)
+
+        let reverse = PathConverter.convert(
+            #"\\nas\Shared\Subfolder\file.txt"#,
+            settings: settings,
+            mountedVolumes: [rootMount, subfolderMount]
+        )
+        #expect(reverse.direction == .windowsToMac)
+        #expect(reverse.detectedVolume == "Subfolder")
+        #expect(reverse.output == "/Volumes/Subfolder/file.txt")
+        #expect(reverse.smbURL?.absoluteString == "smb://nas/Shared/Subfolder")
+
+        let reverseExact = PathConverter.convert(
+            #"\\nas\Shared\Subfolder"#,
+            settings: settings,
+            mountedVolumes: [rootMount, subfolderMount]
+        )
+        #expect(reverseExact.detectedVolume == "Subfolder")
+        #expect(reverseExact.output == "/Volumes/Subfolder")
+    }
 }

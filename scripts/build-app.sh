@@ -8,7 +8,7 @@ CONTENTS_DIR="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 
-if [[ -d "/Applications/Xcode.app/Contents/Developer" ]]; then
+if [[ -z "${DEVELOPER_DIR:-}" && -d "/Applications/Xcode.app/Contents/Developer" ]]; then
   export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
 fi
 
@@ -29,7 +29,9 @@ cp "${BIN_PATH}" "${MACOS_DIR}/${APP_NAME}"
 chmod +x "${MACOS_DIR}/${APP_NAME}"
 
 # Generate a clean native-style AppIcon.icns using AppKit + iconutil
-ICONSET_DIR="$(mktemp -d)/AppIcon.iconset"
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "${TMP_DIR}"' EXIT
+ICONSET_DIR="${TMP_DIR}/AppIcon.iconset"
 mkdir -p "${ICONSET_DIR}"
 
 swift - "${ICONSET_DIR}" <<'SWIFT'
@@ -118,7 +120,6 @@ for (name, px) in specs {
 SWIFT
 
 iconutil -c icns "${ICONSET_DIR}" -o "${RESOURCES_DIR}/AppIcon.icns"
-rm -rf "$(dirname "${ICONSET_DIR}")"
 
 cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -193,17 +194,17 @@ PLIST
 
 SIGN_IDENTITY="${SIGN_IDENTITY:-}"
 if [[ -z "${SIGN_IDENTITY}" ]]; then
-  SIGN_IDENTITY="$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development:/ {print $2; exit}')"
+  SIGN_IDENTITY="$(security find-identity -v -p codesigning | awk '/Apple Development:/ {print $2; exit}')"
 fi
 
 if [[ -n "${SIGN_IDENTITY}" && "${SIGN_IDENTITY}" != "-" ]]; then
   echo "==> Code signing ${APP_BUNDLE} with '${SIGN_IDENTITY}'..."
-  codesign --force --deep --options runtime --sign "${SIGN_IDENTITY}" "${APP_BUNDLE}"
+  codesign --force --options runtime --sign "${SIGN_IDENTITY}" "${APP_BUNDLE}"
 else
   echo "==> Ad-hoc code signing ${APP_BUNDLE}..."
-  codesign --force --deep --sign - "${APP_BUNDLE}"
+  codesign --force --sign - "${APP_BUNDLE}"
 fi
 
-codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
+codesign --verify --strict --verbose=2 "${APP_BUNDLE}"
 
 echo "==> Done! App bundle ready at: ${APP_BUNDLE}"

@@ -95,16 +95,15 @@ final class AppState: ObservableObject {
     private func updateServerMountAvailability() {
         mountCheckTask?.cancel()
         mountCheckTask = nil
+        shouldOfferServerMount = false
 
         guard let path = singleMacOutputPath, result.smbURL != nil else {
-            shouldOfferServerMount = false
             return
         }
 
         let detectedVolume = result.detectedVolume
         if let volume = detectedVolume,
            mountedVolumes.contains(where: { $0.volumeName.caseInsensitiveCompare(volume) == .orderedSame }) {
-            shouldOfferServerMount = false
             return
         }
 
@@ -288,6 +287,10 @@ final class AppState: ObservableObject {
     func upsertMapping(_ mapping: VolumeMapping) {
         if let idx = settings.mappings.firstIndex(where: { $0.id == mapping.id }) {
             settings.mappings[idx] = mapping
+            settings.mappings.removeAll {
+                $0.id != mapping.id &&
+                $0.volumeName.caseInsensitiveCompare(mapping.volumeName) == .orderedSame
+            }
         } else if let idx = settings.mappings.firstIndex(where: {
             $0.volumeName.caseInsensitiveCompare(mapping.volumeName) == .orderedSame
         }) {

@@ -150,7 +150,8 @@ struct ContentView: View {
     }
 
     private func mappingEditor(_ mapping: VolumeMapping) -> some View {
-        MappingEditorSheet(mapping: mapping) { appState.upsertMapping($0) }
+        let isNew = !appState.settings.mappings.contains(where: { $0.id == mapping.id })
+        return MappingEditorSheet(mapping: mapping, isNew: isNew) { appState.upsertMapping($0) }
     }
 
     private var advancedMenu: some View {
@@ -201,9 +202,9 @@ struct ContentView: View {
                     }
                     Toggle("Include volume name", isOn: $appState.settings.defaultIncludeVolumeInDrivePath)
                 }
+                Toggle("Quote paths containing spaces", isOn: $appState.settings.quoteIfContainsSpaces)
             }
             Section {
-                Toggle("Quote paths containing spaces", isOn: $appState.settings.quoteIfContainsSpaces)
                 Toggle("Copy automatically on drop, browse or Paste", isOn: $appState.settings.autoCopyOnDrop)
             }
             if !appState.result.ruleDescription.isEmpty {
@@ -529,9 +530,9 @@ struct MappingEditorSheet: View {
     private let isNew: Bool
     let onSave: (VolumeMapping) -> Void
 
-    init(mapping: VolumeMapping, onSave: @escaping (VolumeMapping) -> Void) {
+    init(mapping: VolumeMapping, isNew: Bool, onSave: @escaping (VolumeMapping) -> Void) {
         self._mapping = State(initialValue: mapping)
-        self.isNew = mapping.volumeName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        self.isNew = isNew
         self.onSave = onSave
     }
 

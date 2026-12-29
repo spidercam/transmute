@@ -136,10 +136,11 @@ public struct MountedNetworkVolume: Identifiable, Equatable, Sendable {
     }
 
     public var uncPrefix: String {
-        if shareName.isEmpty {
-            return "\\\\\(serverHost)\\\(volumeName)"
-        }
-        return "\\\\\(serverHost)\\\(shareName)"
+        let rawShare = shareName.isEmpty ? volumeName : shareName
+        let normalizedShare = rawShare
+            .replacingOccurrences(of: "/", with: "\\")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\\"))
+        return "\\\\\(serverHost)\\\(normalizedShare)"
     }
 }
 
