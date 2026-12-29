@@ -9,10 +9,9 @@ final class AppState: ObservableObject {
     static let exampleMacPath = "/Volumes/Shared/Design/Logos/Brand Logos - PRINT"
 
     // Keep the original preference keys and migrate from the legacy bundle ID so existing mappings and history survive.
-    private static let legacyBundleID = "com.local.PathBridge"
     private let settingsKey = "PathBridge.ConversionSettings.v1"
     private let historyKey = "PathBridge.History.v1"
-    private let maxHistoryCount = 30
+    private let maxHistoryCount = HistoryList.defaultMaxCount
 
     @Published var inputPath = "" {
         didSet {
@@ -279,44 +278,29 @@ final class AppState: ObservableObject {
     // MARK: - Mappings
 
     func hasMapping(for volumeName: String) -> Bool {
-        settings.mappings.contains {
-            $0.volumeName.caseInsensitiveCompare(volumeName) == .orderedSame
-        }
+        settings.hasMapping(for: volumeName)
     }
 
     func upsertMapping(_ mapping: VolumeMapping) {
-        if let idx = settings.mappings.firstIndex(where: { $0.id == mapping.id }) {
-            settings.mappings[idx] = mapping
-            settings.mappings.removeAll {
-                $0.id != mapping.id &&
-                $0.volumeName.caseInsensitiveCompare(mapping.volumeName) == .orderedSame
-            }
-        } else if let idx = settings.mappings.firstIndex(where: {
-            $0.volumeName.caseInsensitiveCompare(mapping.volumeName) == .orderedSame
-        }) {
-            var updated = mapping
-            updated.id = settings.mappings[idx].id
-            settings.mappings[idx] = updated
-        } else {
-            settings.mappings.append(mapping)
-        }
+        settings.upsertMapping(mapping)
     }
 
     func deleteMapping(id: UUID) {
-        settings.mappings.removeAll { $0.id == id }
+        settings.deleteMapping(id: id)
     }
 
     // MARK: - History
 
     func addToHistory(input: String, output: String, direction: ConversionDirection) {
-        let trimmedIn = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedIn.isEmpty, !output.isEmpty else { return }
-        // Deduplicate identical consecutive or existing entries
-        history.removeAll { $0.input == trimmedIn && $0.output == output }
-        history.insert(HistoryItem(input: trimmedIn, output: output, direction: direction), at: 0)
-        if history.count > maxHistoryCount {
-            history = Array(history.prefix(maxHistoryCount))
-        }
+        let updated = HistoryList.record(
+            input: input,
+            output: output,
+            direction: direction,
+            in: history,
+            maxCount: maxHistoryCount
+        )
+        guard updated != history else { return }
+        history = updated
         saveHistory()
     }
 
@@ -393,19 +377,12 @@ final class AppState: ObservableObject {
     }
 
     private static func migrateLegacyDefaultsIfNeeded(settingsKey: String, historyKey: String) {
-        guard Bundle.main.bundleIdentifier != legacyBundleID,
-              let legacyDefaults = UserDefaults(suiteName: legacyBundleID) else {
-            return
-        }
-        let standard = UserDefaults.standard
-        if standard.data(forKey: settingsKey) == nil,
-           let legacySettings = legacyDefaults.data(forKey: settingsKey) {
-            standard.set(legacySettings, forKey: settingsKey)
-        }
-        if standard.data(forKey: historyKey) == nil,
-           let legacyHistory = legacyDefaults.data(forKey: historyKey) {
-            standard.set(legacyHistory, forKey: historyKey)
-        }
+        LegacyDefaultsMigrator.migrateIfNeeded(
+            currentBundleID: Bundle.main.bundleIdentifier,
+            source: UserDefaults(suiteName: LegacyDefaultsMigrator.legacyBundleID),
+            destination: UserDefaults.standard,
+            keys: [settingsKey, historyKey]
+        )
     }
 
     private static func loadSettings(key: String) -> ConversionSettings {
