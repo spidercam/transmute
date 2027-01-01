@@ -107,6 +107,9 @@ final class AppState: ObservableObject {
         }
 
         mountCheckTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            guard !Task.isCancelled else { return }
+
             let needsMount = await Task.detached(priority: .userInitiated) {
                 let fm = FileManager.default
                 if let volume = detectedVolume {
