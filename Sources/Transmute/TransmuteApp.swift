@@ -28,6 +28,9 @@ final class TransmuteServiceProvider: NSObject {
             error.pointee = "Could not convert the selected path." as NSString
             return
         }
+
+        pboard.clearContents()
+        pboard.setString(output, forType: .string)
     }
 }
 
@@ -42,8 +45,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     override init() {
         super.init()
         serviceProvider.onServiceInput = { input in
-            MainActor.assumeIsolated {
-                Self.sharedAppState?.convertServiceInput(input)
+            if Thread.isMainThread {
+                return MainActor.assumeIsolated {
+                    Self.sharedAppState?.convertServiceInput(input)
+                }
+            }
+            return DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    Self.sharedAppState?.convertServiceInput(input)
+                }
             }
         }
     }

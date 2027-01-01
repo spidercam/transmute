@@ -80,16 +80,26 @@ public enum MountDetector {
             hadSchemeOrSlashes = true
         }
 
-        // If it looks like NFS: host:/path/share
-        if !hadSchemeOrSlashes,
-           let colonIndex = working.firstIndex(of: ":"),
-           !working[..<colonIndex].contains("/") {
-            let hostPart = String(working[..<colonIndex])
-            let pathPart = String(working[working.index(after: colonIndex)...])
-                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let share = pathPart.split(separator: "/").last.map(String.init) ?? ""
-            let decodedShare = share.removingPercentEncoding ?? share
-            return (host: stripUserAndPort(from: hostPart), share: decodedShare)
+        // If it looks like NFS: host:/path/share or [fe80::1]:/path/share
+        if !hadSchemeOrSlashes {
+            let nfsSeparator: String.Index?
+            if working.hasPrefix("["), let closeBracket = working.firstIndex(of: "]") {
+                let afterBracket = working.index(after: closeBracket)
+                nfsSeparator = (afterBracket < working.endIndex && working[afterBracket] == ":") ? afterBracket : nil
+            } else if let colonIndex = working.firstIndex(of: ":"), !working[..<colonIndex].contains("/") {
+                nfsSeparator = colonIndex
+            } else {
+                nfsSeparator = nil
+            }
+
+            if let colonIndex = nfsSeparator {
+                let hostPart = String(working[..<colonIndex])
+                let pathPart = String(working[working.index(after: colonIndex)...])
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                let share = pathPart.split(separator: "/").last.map(String.init) ?? ""
+                let decodedShare = share.removingPercentEncoding ?? share
+                return (host: stripUserAndPort(from: hostPart), share: decodedShare)
+            }
         }
 
         let parts = working.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: true)

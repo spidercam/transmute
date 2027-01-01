@@ -250,6 +250,10 @@ struct PathConverterTests {
         #expect(ipv6?.host == "[fe80::1]")
         #expect(ipv6?.share == "Shared")
 
+        let ipv6Nfs = MountDetector.parseMountSource("[fe80::1]:/export/Shared")
+        #expect(ipv6Nfs?.host == "[fe80::1]")
+        #expect(ipv6Nfs?.share == "Shared")
+
         #expect(MountDetector.parseMountSource("   ") == nil)
     }
 
