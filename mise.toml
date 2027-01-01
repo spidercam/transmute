@@ -8,10 +8,11 @@ fi
 """
 
 [tasks.verify]
-description = "Build Transmute and run the Swift tests"
+depends = ["lint:sh"]
+description = "Lint, build, test and verify the ad-hoc app bundle"
 run = """
 if [ -z "$DEVELOPER_DIR" ] && [ -d /Applications/Xcode.app/Contents/Developer ]; then
   export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 fi
-swift build && swift test
+swift build && swift test && SIGN_IDENTITY=- ./scripts/build-app.sh
 """

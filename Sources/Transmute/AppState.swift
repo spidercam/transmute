@@ -38,7 +38,9 @@ final class AppState: ObservableObject {
         singleMacOutputPath != nil
     }
 
-    @Published private(set) var shouldOfferServerMount = false
+    var shouldOfferServerMount: Bool {
+        singleMacOutputPath != nil && PathConverter.needsServerMount(result, mountedVolumes: mountedVolumes)
+    }
 
     var revealActionTitle: String {
         shouldOfferServerMount ? "Connect Server" : "Reveal in Finder"
@@ -63,7 +65,6 @@ final class AppState: ObservableObject {
     @Published var clipboardPreview: ConversionResult?
 
     private var toastResetTask: Task<Void, Never>?
-    private var mountCheckTask: Task<Void, Never>?
     private var lastPasteboardChangeCount: Int = -1
     private var observers: [NSObjectProtocol] = []
 
@@ -79,7 +80,6 @@ final class AppState: ObservableObject {
 
     deinit {
         toastResetTask?.cancel()
-        mountCheckTask?.cancel()
         for observer in observers {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
             NotificationCenter.default.removeObserver(observer)
@@ -88,41 +88,6 @@ final class AppState: ObservableObject {
 
     func recompute() {
         result = PathConverter.convert(inputPath, settings: settings, mountedVolumes: mountedVolumes)
-        updateServerMountAvailability()
-    }
-
-    private func updateServerMountAvailability() {
-        mountCheckTask?.cancel()
-        mountCheckTask = nil
-        shouldOfferServerMount = false
-
-        guard let path = singleMacOutputPath, result.smbURL != nil else {
-            return
-        }
-
-        let detectedVolume = result.detectedVolume
-        if let volume = detectedVolume,
-           mountedVolumes.contains(where: { $0.volumeName.caseInsensitiveCompare(volume) == .orderedSame }) {
-            return
-        }
-
-        mountCheckTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 150_000_000)
-            guard !Task.isCancelled else { return }
-
-            let needsMount = await Task.detached(priority: .userInitiated) {
-                let fm = FileManager.default
-                if let volume = detectedVolume {
-                    if fm.fileExists(atPath: "/Volumes/\(volume)") {
-                        return false
-                    }
-                }
-                return !fm.fileExists(atPath: path)
-            }.value
-
-            guard !Task.isCancelled, let self, self.singleMacOutputPath == path else { return }
-            self.shouldOfferServerMount = needsMount
-        }
     }
 
     func refreshMountedVolumes() {
@@ -220,8 +185,7 @@ final class AppState: ObservableObject {
 
     func revealInFinderOrMount() {
         guard let path = singleMacOutputPath else { return }
-        let smbURL = result.smbURL
-        let offerMount = shouldOfferServerMount
+        let conversion = result
 
         Task { [weak self] in
             enum RevealTarget {
@@ -232,13 +196,15 @@ final class AppState: ObservableObject {
             }
 
             let target: RevealTarget = await Task.detached(priority: .userInitiated) {
+                // Recheck before probing either the file or its parent on a possibly replaced mount.
+                if let smbURL = conversion.smbURL,
+                   PathConverter.needsServerMount(conversion, mountedVolumes: MountDetector.detectMountedNetworkVolumes()) {
+                    return .mount(smbURL)
+                }
                 let fm = FileManager.default
                 let url = URL(fileURLWithPath: path)
                 if fm.fileExists(atPath: path) {
                     return .exact(url)
-                }
-                if offerMount, let smbURL {
-                    return .mount(smbURL)
                 }
                 let parent = url.deletingLastPathComponent()
                 if parent.path != "/", fm.fileExists(atPath: parent.path) {

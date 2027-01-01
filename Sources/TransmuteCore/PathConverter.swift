@@ -1,6 +1,18 @@
 import Foundation
 
 public enum PathConverter {
+    /// A local directory name alone cannot identify the server behind a UNC path.
+    public static func needsServerMount(_ result: ConversionResult, mountedVolumes: [MountedNetworkVolume]) -> Bool {
+        guard let target = result.smbURL, let host = target.host, let volume = result.detectedVolume else {
+            return false
+        }
+        let prefix = "\\\\\(host)" + target.path.replacingOccurrences(of: "/", with: "\\")
+        return !mountedVolumes.contains {
+            $0.mountPoint.caseInsensitiveCompare("/Volumes/\(volume)") == .orderedSame &&
+            $0.uncPrefix.caseInsensitiveCompare(prefix) == .orderedSame
+        }
+    }
+
     /// Detects whether the input looks like a macOS path or a Windows path.
     public static func detectDirection(for rawInput: String) -> ConversionDirection {
         let cleaned = stripSurroundingQuotes(rawInput.trimmingCharacters(in: .whitespacesAndNewlines))

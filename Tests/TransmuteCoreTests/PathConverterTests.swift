@@ -194,6 +194,28 @@ struct PathConverterTests {
         #expect(result.smbURL?.absoluteString == "smb://fileserver/Shared")
     }
 
+    @Test("Same-name shares must match the requested server and mount point")
+    func sameNameShares() {
+        for type in ["smbfs", "nfs"] {
+            let a = MountedNetworkVolume(volumeName: "Shared", mountPoint: "/Volumes/Shared",
+                                         serverHost: "serverA", shareName: "Shared", fileSystemType: type)
+            var b = a
+            b.serverHost = "serverB"
+            b.volumeName = "Shared-1"
+            b.mountPoint = "/Volumes/Shared-1"
+            let input = #"\\serverB\Shared\file"#
+            let settings = ConversionSettings(useMountedVolumeAutoDetect: true)
+            let fallback = PathConverter.convert(input, settings: settings, mountedVolumes: [a])
+            #expect(PathConverter.needsServerMount(fallback, mountedVolumes: [a]))
+            #expect(PathConverter.needsServerMount(fallback, mountedVolumes: [a, b]))
+            let matched = PathConverter.convert(input, settings: settings, mountedVolumes: [a, b])
+            #expect(matched.output == "/Volumes/Shared-1/file")
+            #expect(!PathConverter.needsServerMount(matched, mountedVolumes: [a, b]))
+            b.shareName = "Other"
+            #expect(PathConverter.needsServerMount(matched, mountedVolumes: [a, b]))
+        }
+    }
+
     @Test("Hostless UNC round-trip uses mounted volume name")
     func hostlessUNCRoundTrip() {
         let mounted = [
