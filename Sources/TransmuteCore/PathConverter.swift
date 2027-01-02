@@ -52,9 +52,11 @@ public enum PathConverter {
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
 
+        let context = PreparedContext(settings: settings, mountedVolumes: mountedVolumes)
+
         if lines.count > 1 {
             let lineResults = lines.map {
-                convertSingleLine($0, settings: settings, mountedVolumes: mountedVolumes, forcedDirection: forcedDirection)
+                convertSingleLine($0, context: context, forcedDirection: forcedDirection)
             }
             let outputs = lineResults.map(\.output).filter { !$0.isEmpty }
             let uniqueVolumes = Set(lineResults.compactMap(\.detectedVolume))
@@ -77,17 +79,108 @@ public enum PathConverter {
 
         return convertSingleLine(
             lines.first ?? trimmed,
-            settings: settings,
-            mountedVolumes: mountedVolumes,
+            context: context,
             forcedDirection: forcedDirection,
             originalInput: rawInput
         )
     }
 
+    private struct PreparedContext {
+        struct NormalizedUNCMapping {
+            let mapping: VolumeMapping
+            let prefix: String
+            let prefixWithSlash: String
+            let smbURL: URL?
+        }
+
+        struct NormalizedMount {
+            let mounted: MountedNetworkVolume
+            let prefix: String
+            let prefixWithSlash: String
+            let smbURL: URL?
+        }
+
+        let settings: ConversionSettings
+        let defaultHost: String
+        let mappingsByVolume: [String: VolumeMapping]
+        let uncMappings: [NormalizedUNCMapping]
+        let driveMappings: [String: VolumeMapping]
+        let sortedMounts: [NormalizedMount]
+        let mountsByVolume: [String: MountedNetworkVolume]
+        let knownHosts: Set<String>
+
+        init(settings: ConversionSettings, mountedVolumes: [MountedNetworkVolume]) {
+            self.settings = settings
+            self.defaultHost = settings.defaultServerHost
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\\/"))
+
+            var byVol: [String: VolumeMapping] = [:]
+            var unc: [NormalizedUNCMapping] = []
+            var drives: [String: VolumeMapping] = [:]
+            for mapping in settings.mappings {
+                let volKey = mapping.volumeName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if byVol[volKey] == nil {
+                    byVol[volKey] = mapping
+                }
+                switch mapping.style {
+                case .unc:
+                    let prefix = PathConverter.normalizeUNCPrefix(mapping.uncPrefix)
+                    if !prefix.isEmpty {
+                        unc.append(NormalizedUNCMapping(
+                            mapping: mapping,
+                            prefix: prefix,
+                            prefixWithSlash: prefix + "\\",
+                            smbURL: PathConverter.makeSMBURL(fromUNCPrefix: prefix)
+                        ))
+                    }
+                case .driveLetter:
+                    let letter = VolumeMapping.normalizedDriveLetter(mapping.driveLetter)
+                    if drives[letter] == nil {
+                        drives[letter] = mapping
+                    }
+                }
+            }
+            self.mappingsByVolume = byVol
+            self.uncMappings = unc.sorted { $0.prefix.count > $1.prefix.count }
+            self.driveMappings = drives
+
+            var mounts: [NormalizedMount] = []
+            var mountByVol: [String: MountedNetworkVolume] = [:]
+            var hosts = Set<String>()
+            if !self.defaultHost.isEmpty {
+                hosts.insert(self.defaultHost.lowercased())
+            }
+            for mounted in mountedVolumes {
+                let volKey = mounted.volumeName.lowercased()
+                if mountByVol[volKey] == nil {
+                    mountByVol[volKey] = mounted
+                }
+                if !mounted.serverHost.isEmpty {
+                    hosts.insert(mounted.serverHost.lowercased())
+                }
+                let prefix = PathConverter.normalizeUNCPrefix(mounted.uncPrefix)
+                if !prefix.isEmpty {
+                    let effectiveShare = (mounted.shareName.isEmpty ? mounted.volumeName : mounted.shareName)
+                        .replacingOccurrences(of: "\\", with: "/")
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                    mounts.append(NormalizedMount(
+                        mounted: mounted,
+                        prefix: prefix,
+                        prefixWithSlash: prefix + "\\",
+                        smbURL: PathConverter.makeSMBURL(host: mounted.serverHost, share: effectiveShare)
+                    ))
+                }
+            }
+            self.sortedMounts = mounts.sorted { $0.prefix.count > $1.prefix.count }
+            self.mountsByVolume = mountByVol
+            self.knownHosts = hosts
+        }
+    }
+
     private static func convertSingleLine(
         _ trimmed: String,
-        settings: ConversionSettings,
-        mountedVolumes: [MountedNetworkVolume],
+        context: PreparedContext,
         forcedDirection: ConversionDirection?,
         originalInput: String? = nil
     ) -> ConversionResult {
@@ -95,9 +188,9 @@ public enum PathConverter {
         var result: ConversionResult
         switch direction {
         case .macToWindows:
-            result = convertMacToWindows(trimmed, settings: settings, mountedVolumes: mountedVolumes)
+            result = convertMacToWindows(trimmed, context: context)
         case .windowsToMac:
-            result = convertWindowsToMac(trimmed, settings: settings, mountedVolumes: mountedVolumes)
+            result = convertWindowsToMac(trimmed, context: context)
         }
         if let originalInput {
             result.input = originalInput
@@ -112,6 +205,14 @@ public enum PathConverter {
         settings: ConversionSettings,
         mountedVolumes: [MountedNetworkVolume] = []
     ) -> ConversionResult {
+        convertMacToWindows(rawInput, context: PreparedContext(settings: settings, mountedVolumes: mountedVolumes))
+    }
+
+    private static func convertMacToWindows(
+        _ rawInput: String,
+        context: PreparedContext
+    ) -> ConversionResult {
+        let settings = context.settings
         let normalized = normalizeMacInput(rawInput)
         let path = normalized.path
         var warnings: [String] = []
@@ -120,11 +221,12 @@ public enum PathConverter {
         if let parsed = extractVolumeComponents(from: path) {
             let volumeName = parsed.volume
             let subpath = parsed.subpath
+            let volumeKey = volumeName.lowercased()
 
             let windowsPath: String
             let ruleDescription: String
 
-            if let mapping = findMapping(forVolume: volumeName, in: settings.mappings) {
+            if let mapping = context.mappingsByVolume[volumeKey] {
                 windowsPath = applyMapping(mapping, volumeName: volumeName, subpath: subpath)
                 ruleDescription = "Custom mapping for \"\(mapping.volumeName)\""
             } else if let smbHost = normalized.smbHost, !smbHost.isEmpty {
@@ -132,15 +234,13 @@ public enum PathConverter {
                 ruleDescription = "From SMB URL host (\(smbHost))"
             } else if settings.useMountedVolumeAutoDetect,
                       settings.defaultStyle == .unc,
-                      let mounted = mountedVolumes.first(where: { $0.volumeName.caseInsensitiveCompare(volumeName) == .orderedSame }) {
+                      let mounted = context.mountsByVolume[volumeKey] {
                 windowsPath = buildUNCPath(prefix: mounted.uncPrefix, subpath: subpath)
                 ruleDescription = "Auto-detected mount (\(mounted.serverHost))"
             } else {
                 switch settings.defaultStyle {
                 case .unc:
-                    let host = settings.defaultServerHost
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                        .trimmingCharacters(in: CharacterSet(charactersIn: "\\/"))
+                    let host = context.defaultHost
                     if host.isEmpty {
                         windowsPath = buildUNCPath(prefix: "\\\\\(volumeName)", subpath: subpath)
                         ruleDescription = "UNC path (no server host set)"
@@ -192,6 +292,14 @@ public enum PathConverter {
         settings: ConversionSettings,
         mountedVolumes: [MountedNetworkVolume] = []
     ) -> ConversionResult {
+        convertWindowsToMac(rawInput, context: PreparedContext(settings: settings, mountedVolumes: mountedVolumes))
+    }
+
+    private static func convertWindowsToMac(
+        _ rawInput: String,
+        context: PreparedContext
+    ) -> ConversionResult {
+        let settings = context.settings
         let cleaned = stripSurroundingQuotes(rawInput.trimmingCharacters(in: .whitespacesAndNewlines))
         var warnings: [String] = []
 
@@ -202,25 +310,19 @@ public enum PathConverter {
             let parts = withoutLeading.split(separator: "\\", omittingEmptySubsequences: true).map(String.init)
 
             // Check custom UNC prefix mappings first (longest normalized prefix wins)
-            let sortedMappings = settings.mappings
-                .filter { $0.style == .unc && !normalizeUNCPrefix($0.uncPrefix).isEmpty }
-                .sorted { normalizeUNCPrefix($0.uncPrefix).count > normalizeUNCPrefix($1.uncPrefix).count }
-
-            for mapping in sortedMappings {
-                let prefix = normalizeUNCPrefix(mapping.uncPrefix)
-                let smbURL = makeSMBURL(fromUNCPrefix: prefix)
-                if normalizedClean.caseInsensitiveCompare(prefix) == .orderedSame {
+            for entry in context.uncMappings {
+                let mapping = entry.mapping
+                if normalizedClean.caseInsensitiveCompare(entry.prefix) == .orderedSame {
                     return ConversionResult(
                         input: rawInput,
                         output: "/Volumes/\(mapping.volumeName)",
                         direction: .windowsToMac,
                         detectedVolume: mapping.volumeName,
                         ruleDescription: "Matched mapping \"\(mapping.volumeName)\"",
-                        smbURL: smbURL
+                        smbURL: entry.smbURL
                     )
                 }
-                let prefixWithSlash = prefix + "\\"
-                if let range = normalizedClean.range(of: prefixWithSlash, options: [.caseInsensitive, .anchored]) {
+                if let range = normalizedClean.range(of: entry.prefixWithSlash, options: [.caseInsensitive, .anchored]) {
                     let rest = String(normalizedClean[range.upperBound...])
                     let posixRest = rest.replacingOccurrences(of: "\\", with: "/")
                     return ConversionResult(
@@ -229,7 +331,7 @@ public enum PathConverter {
                         direction: .windowsToMac,
                         detectedVolume: mapping.volumeName,
                         ruleDescription: "Matched mapping \"\(mapping.volumeName)\"",
-                        smbURL: smbURL
+                        smbURL: entry.smbURL
                     )
                 }
             }
@@ -241,29 +343,19 @@ public enum PathConverter {
                 // Match against currently mounted network volumes (handles share/mount name differences
                 // and multi-segment subfolder shares, with longest prefix match winning)
                 if settings.useMountedVolumeAutoDetect {
-                    let sortedMounts = mountedVolumes
-                        .sorted { normalizeUNCPrefix($0.uncPrefix).count > normalizeUNCPrefix($1.uncPrefix).count }
-
-                    for mounted in sortedMounts {
-                        let prefix = normalizeUNCPrefix(mounted.uncPrefix)
-                        guard !prefix.isEmpty else { continue }
-                        let effectiveShare = (mounted.shareName.isEmpty ? mounted.volumeName : mounted.shareName)
-                            .replacingOccurrences(of: "\\", with: "/")
-                            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                        let smbURL = makeSMBURL(host: mounted.serverHost, share: effectiveShare)
-
-                        if normalizedClean.caseInsensitiveCompare(prefix) == .orderedSame {
+                    for entry in context.sortedMounts {
+                        let mounted = entry.mounted
+                        if normalizedClean.caseInsensitiveCompare(entry.prefix) == .orderedSame {
                             return ConversionResult(
                                 input: rawInput,
                                 output: "/Volumes/\(mounted.volumeName)",
                                 direction: .windowsToMac,
                                 detectedVolume: mounted.volumeName,
                                 ruleDescription: "Auto-detected mount (\(mounted.serverHost)) → /Volumes/\(mounted.volumeName)",
-                                smbURL: smbURL
+                                smbURL: entry.smbURL
                             )
                         }
-                        let prefixWithSlash = prefix + "\\"
-                        if let range = normalizedClean.range(of: prefixWithSlash, options: [.caseInsensitive, .anchored]) {
+                        if let range = normalizedClean.range(of: entry.prefixWithSlash, options: [.caseInsensitive, .anchored]) {
                             let rest = String(normalizedClean[range.upperBound...])
                             let posixRest = rest.replacingOccurrences(of: "\\", with: "/")
                                 .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -276,7 +368,7 @@ public enum PathConverter {
                                 direction: .windowsToMac,
                                 detectedVolume: mounted.volumeName,
                                 ruleDescription: "Auto-detected mount (\(mounted.serverHost)) → /Volumes/\(mounted.volumeName)",
-                                smbURL: smbURL
+                                smbURL: entry.smbURL
                             )
                         }
                     }
@@ -284,15 +376,10 @@ public enum PathConverter {
 
                 // Handle hostless UNC paths (e.g. \\Shared\Design\...) round-tripped when no server host was set
                 if settings.useMountedVolumeAutoDetect {
-                    let defaultHost = settings.defaultServerHost
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                        .trimmingCharacters(in: CharacterSet(charactersIn: "\\/"))
-                    let matchesKnownHost =
-                        (!defaultHost.isEmpty && first.caseInsensitiveCompare(defaultHost) == .orderedSame) ||
-                        mountedVolumes.contains(where: { $0.serverHost.caseInsensitiveCompare(first) == .orderedSame })
+                    let matchesKnownHost = context.knownHosts.contains(first.lowercased())
 
                     if !matchesKnownHost,
-                       let mountedByVolume = mountedVolumes.first(where: { $0.volumeName.caseInsensitiveCompare(first) == .orderedSame }) {
+                       let mountedByVolume = context.mountsByVolume[first.lowercased()] {
                         let rest = Array(parts.dropFirst(1))
                         let output = (["", "Volumes", mountedByVolume.volumeName] + rest).joined(separator: "/")
                         let share = (mountedByVolume.shareName.isEmpty ? mountedByVolume.volumeName : mountedByVolume.shareName)
@@ -340,10 +427,7 @@ public enum PathConverter {
                     .replacingOccurrences(of: "\\", with: "/")
                     .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
 
-                if let mapping = settings.mappings.first(where: {
-                    $0.style == .driveLetter &&
-                    VolumeMapping.normalizedDriveLetter($0.driveLetter) == driveLetter
-                }) {
+                if let mapping = context.driveMappings[driveLetter] {
                     var rest = remainder
                     if mapping.includeVolumeInDrivePath {
                         let volPrefix = mapping.volumeName + "/"

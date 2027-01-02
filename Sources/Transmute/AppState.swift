@@ -52,9 +52,26 @@ final class AppState: ObservableObject {
 
     @Published var settings: ConversionSettings {
         didSet {
-            saveSettings()
-            recompute()
-            refreshClipboardPreview(force: true)
+            guard settings != oldValue else { return }
+            let onlyServerHostChanged = {
+                var copy = oldValue
+                copy.defaultServerHost = settings.defaultServerHost
+                return copy == settings
+            }()
+            settingsUpdateTask?.cancel()
+            if onlyServerHostChanged {
+                settingsUpdateTask = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                    guard !Task.isCancelled, let self else { return }
+                    self.saveSettings()
+                    self.recompute()
+                    self.refreshClipboardPreview(force: true)
+                }
+            } else {
+                saveSettings()
+                recompute()
+                refreshClipboardPreview(force: true)
+            }
         }
     }
 
@@ -65,6 +82,8 @@ final class AppState: ObservableObject {
     @Published var clipboardPreview: ConversionResult?
 
     private var toastResetTask: Task<Void, Never>?
+    private var mountRefreshTask: Task<Void, Never>?
+    private var settingsUpdateTask: Task<Void, Never>?
     private var lastPasteboardChangeCount: Int = -1
     private var observers: [NSObjectProtocol] = []
 
@@ -80,6 +99,8 @@ final class AppState: ObservableObject {
 
     deinit {
         toastResetTask?.cancel()
+        mountRefreshTask?.cancel()
+        settingsUpdateTask?.cancel()
         for observer in observers {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
             NotificationCenter.default.removeObserver(observer)
@@ -91,9 +112,16 @@ final class AppState: ObservableObject {
     }
 
     func refreshMountedVolumes() {
-        mountedVolumes = MountDetector.detectMountedNetworkVolumes()
-        recompute()
-        refreshClipboardPreview(force: true)
+        mountRefreshTask?.cancel()
+        mountRefreshTask = Task { [weak self] in
+            let volumes = await Task.detached(priority: .utility) {
+                MountDetector.detectMountedNetworkVolumes()
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            self.mountedVolumes = volumes
+            self.recompute()
+            self.refreshClipboardPreview(force: true)
+        }
     }
 
     func refreshClipboardPreview(force: Bool = false) {
@@ -183,10 +211,40 @@ final class AppState: ObservableObject {
         return outcome.conversion.output
     }
 
+    var clipboardMacPath: String? {
+        guard let preview = clipboardPreview, !preview.output.isEmpty else { return nil }
+        if preview.direction == .windowsToMac {
+            return preview.output.contains("\n") ? nil : preview.output
+        }
+        guard !preview.input.contains("\n") else { return nil }
+        let normalized = PathConverter.normalizeMacInput(preview.input).path
+        return normalized.hasPrefix("/") ? normalized : nil
+    }
+
+    var canRevealClipboardPath: Bool {
+        clipboardMacPath != nil
+    }
+
+    var clipboardRevealTitle: String {
+        if let preview = clipboardPreview,
+           preview.direction == .windowsToMac,
+           PathConverter.needsServerMount(preview, mountedVolumes: mountedVolumes) {
+            return "Connect Server"
+        }
+        return "Reveal in Finder"
+    }
+
+    func revealClipboardInFinderOrMount() {
+        guard let preview = clipboardPreview, let path = clipboardMacPath else { return }
+        revealPathInFinderOrMount(path: path, conversion: preview.direction == .windowsToMac ? preview : nil)
+    }
+
     func revealInFinderOrMount() {
         guard let path = singleMacOutputPath else { return }
-        let conversion = result
+        revealPathInFinderOrMount(path: path, conversion: result)
+    }
 
+    private func revealPathInFinderOrMount(path: String, conversion: ConversionResult?) {
         Task { [weak self] in
             enum RevealTarget {
                 case exact(URL)
@@ -197,7 +255,8 @@ final class AppState: ObservableObject {
 
             let target: RevealTarget = await Task.detached(priority: .userInitiated) {
                 // Recheck before probing either the file or its parent on a possibly replaced mount.
-                if let smbURL = conversion.smbURL,
+                if let conversion,
+                   let smbURL = conversion.smbURL,
                    PathConverter.needsServerMount(conversion, mountedVolumes: MountDetector.detectMountedNetworkVolumes()) {
                     return .mount(smbURL)
                 }

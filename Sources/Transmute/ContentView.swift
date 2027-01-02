@@ -14,18 +14,22 @@ struct ContentView: View {
     @State private var editingMapping: VolumeMapping?
     @State private var suggestedMapping: VolumeMapping?
     @State private var isDropTargeted = false
+    @State private var outputExpanded = false
     @FocusState private var editingPath: Bool
 
     private var pathField: some View {
         HStack(alignment: .top, spacing: 8) {
-            TextField("Paste a macOS or Windows path", text: $appState.inputPath, axis: .vertical)
-                .accessibilityLabel("Path")
-                .focused($editingPath)
-                .textFieldStyle(.plain)
-                .font(.system(.body, design: .monospaced))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .contentShape(Rectangle())
-                .onTapGesture { editingPath = true }
+            ScrollView {
+                TextField("Paste a macOS or Windows path", text: $appState.inputPath, axis: .vertical)
+                    .accessibilityLabel("Path")
+                    .focused($editingPath)
+                    .textFieldStyle(.plain)
+                    .font(.system(.body, design: .monospaced))
+                    .frame(maxWidth: .infinity, minHeight: 66, alignment: .topLeading)
+                    .contentShape(Rectangle())
+                    .onTapGesture { editingPath = true }
+            }
+            .frame(minHeight: 66, maxHeight: 160)
 
             if !appState.inputPath.isEmpty {
                 Button {
@@ -51,29 +55,78 @@ struct ContentView: View {
 
     private var outputPreview: some View {
         let lines = appState.result.output.components(separatedBy: .newlines).filter { !$0.isEmpty }
-        let summary = lines.count > 1
+        let isMultiLine = lines.count > 1
+        let summary = isMultiLine
             ? "\(lines.count) paths · \(lines.first ?? "")"
             : appState.result.output
 
-        return Button {
-            appState.copyOutput()
-        } label: {
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Image(systemName: "arrow.turn.down.right")
+                Button {
+                    appState.copyOutput()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.turn.down.right")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                        Text(summary)
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(appState.result.output)
+                .accessibilityLabel("Converted path: \(summary)")
+
+                if isMultiLine {
+                    Button {
+                        outputExpanded.toggle()
+                    } label: {
+                        Image(systemName: outputExpanded ? "chevron.up" : "chevron.down")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(outputExpanded ? "Collapse output preview" : "Expand all \(lines.count) paths")
+                    .accessibilityLabel(outputExpanded ? "Collapse output preview" : "Expand all paths")
+                }
+            }
+
+            if isMultiLine && outputExpanded {
+                ScrollView {
+                    Text(appState.result.output)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 140)
+                .padding(8)
+                .background(Color(nsColor: .textBackgroundColor).opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            if !appState.result.ruleDescription.isEmpty {
+                Text(appState.result.ruleDescription)
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
-                Text(summary)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .help(appState.result.output)
-        .accessibilityLabel("Converted path: \(summary)")
+        .onChange(of: isMultiLine) { multi in
+            if !multi { outputExpanded = false }
+        }
+    }
+
+    private func unmappedDriveLetter(from warning: String) -> String? {
+        let prefix = "No volume mapping found for drive "
+        guard warning.hasPrefix(prefix) else { return nil }
+        let rest = warning.dropFirst(prefix.count)
+        guard let first = rest.first, first.isLetter else { return nil }
+        return String(first).uppercased()
     }
 
     var body: some View {
@@ -83,11 +136,40 @@ struct ContentView: View {
                 outputPreview
             }
             ForEach(appState.result.warnings, id: \.self) { warning in
-                Label(warning, systemImage: "info.circle")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Label(warning, systemImage: "info.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if let drive = unmappedDriveLetter(from: warning) {
+                        Button("Save Mapping…") {
+                            suggestedMapping = VolumeMapping(
+                                volumeName: "",
+                                style: .driveLetter,
+                                driveLetter: drive,
+                                includeVolumeInDrivePath: appState.settings.defaultIncludeVolumeInDrivePath
+                            )
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    } else if let vol = appState.result.detectedVolume, !appState.hasMapping(for: vol) {
+                        Button("Save Mapping…") {
+                            suggestedMapping = VolumeMapping(
+                                volumeName: vol,
+                                style: appState.settings.defaultStyle,
+                                uncPrefix: appState.settings.defaultServerHost.isEmpty
+                                    ? "\\\\\(vol)"
+                                    : "\\\\\(appState.settings.defaultServerHost)\\\(vol)",
+                                driveLetter: appState.settings.defaultDriveLetter,
+                                includeVolumeInDrivePath: appState.settings.defaultIncludeVolumeInDrivePath
+                            )
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                }
             }
 
             HStack(spacing: 10) {

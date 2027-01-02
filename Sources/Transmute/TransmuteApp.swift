@@ -197,6 +197,11 @@ struct MenuBarContentView: View {
             Text(truncated(preview.output.replacingOccurrences(of: "\n", with: " · "), maxLength: 52))
                 .font(.system(.caption, design: .monospaced))
                 .lineLimit(1)
+            if appState.canRevealClipboardPath {
+                Button(appState.clipboardRevealTitle) {
+                    appState.revealClipboardInFinderOrMount()
+                }
+            }
         }
 
         Divider()
